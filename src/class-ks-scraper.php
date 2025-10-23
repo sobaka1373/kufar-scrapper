@@ -2,151 +2,118 @@
 if ( ! defined( 'ABSPATH' ) ) exit;
 
 class KS_Scraper {
-    private static $instance = null;
-    private $options_name = 'ks_options';
+    private $db;
 
-    public static function get_instance() {
-        if ( null === self::$instance ) {
-            self::$instance = new self();
-        }
-        return self::$instance;
+    public function __construct( $db ) {
+        $this->db = $db;
     }
 
-    /**
-     * Выполняет запрос к kufar и парсит результат, затем записывает новые объявления в БД.
-     * Возвращает количество добавленных объявлений.
-     */
-    public function fetch_and_store( $custom_url = '' ) {
-        $opts = get_option( $this->options_name, array() );
+    public function fetch_ads($limit = 10, $base_url = '', $region = '', $category = '', $filters = '') {
 
-        $url = $custom_url ?: $this->build_request_url( $opts );
-
-        // Используем WP_Http / wp_remote_get
-        $response = wp_remote_get( $url, array( 'timeout' => 20 ) );
-
-        if ( is_wp_error( $response ) ) {
-            error_log( 'KS_Scraper: request error: ' . $response->get_error_message() );
-            return 0;
+        if ($category != '') {
+            $url = rtrim($base_url, '/') . '/' . trim($region, '/') . '/' . trim($category, '/') . ($filters ? '?' . ltrim($filters, '?') : '');
+        } else {
+            $url = rtrim($base_url, '/') . '/' . trim($region, '/') . ($filters ? '?' . ltrim($filters, '?') : '');
         }
 
-        $code = wp_remote_retrieve_response_code( $response );
-        if ( 200 !== (int) $code ) {
-            error_log( "KS_Scraper: unexpected response code {$code}" );
-            return 0;
-        }
+        // Получаем HTML
+        $html = $this->get_html($url);
+        if (!$html) return [];
 
-        $body = wp_remote_retrieve_body( $response );
-        if ( empty( $body ) ) {
-            return 0;
-        }
-
-        $listings = $this->parse_listings_from_html( $body );
-
-        if ( empty( $listings ) ) {
-            return 0;
-        }
-
-        $db = KS_DB::get_instance();
-        $added = 0;
-        foreach ( $listings as $item ) {
-            // expected fields: external_id, title, price, city, category, url, raw_data
-            $inserted = $db->insert_listing( $item );
-            if ( $inserted ) $added++;
-        }
-
-        return $added;
-    }
-
-    /**
-     * Собирает URL для запроса исходя из настроек
-     */
-    private function build_request_url( $opts ) {
-        $base = trailingslashit( rtrim( $opts['base_url'] ?? 'https://www.kufar.by', '/' ) );
-        $category = $opts['category'] ?? '';
-        $filters = $opts['filters'] ?? '';
-
-        $url = $base . ltrim( $category, '/' );
-        if ( ! empty( $filters ) ) {
-            // если фильтры уже начинаются с '?'
-            if ( strpos( $filters, '?' ) !== 0 ) {
-                $url .= '?' . ltrim( $filters, '?' );
-            } else {
-                $url .= $filters;
-            }
-        }
-        return $url;
-    }
-
-    /**
-     * Парсит HTML и возвращает массив объявлений.
-     * ВАЖНО: реальная структура kufar.by может меняться — здесь шаблон, который нужно адаптировать.
-     * Каждый элемент — массив с keys: external_id, title, price, city, category, url, raw_data.
-     */
-    public function parse_listings_from_html( $html ) {
-        $items = array();
-
-        // Простейшая реализация через DOMDocument/DOMXPath — адаптируй под текущую разметку сайта.
-        libxml_use_internal_errors(true);
         $dom = new DOMDocument();
-        $loaded = $dom->loadHTML( mb_convert_encoding( $html, 'HTML-ENTITIES', 'UTF-8' ) );
+        libxml_use_internal_errors(true);
+        $dom->loadHTML($html);
         libxml_clear_errors();
 
-        if ( ! $loaded ) {
-            return $items;
+        $xpath = new DOMXPath($dom);
+
+        // Находим блок с объявлениями
+        $cards = $xpath->query('//div/section');
+
+        $ads = [];
+        $count = 0;
+
+        foreach ($cards as $section) {
+            if ($count >= $limit) break;
+
+            // Ссылка на объявление
+            $linkNode = $xpath->query('.//a[contains(@class,"styles_wrapper")]', $section);
+            if ($linkNode->length === 0) continue;
+            $link = $linkNode->item(0)->getAttribute('href');
+
+            // Проверяем есть ли уже в базе
+            if ($this->db->ad_exists($link)) continue;
+
+            $kufarId = $this->extract_kufar_id($link);
+
+            // Название
+            $titleNode = $xpath->query('.//h3[contains(@class,"styles_title")]', $section);
+            $title = $titleNode->length ? trim($titleNode->item(0)->textContent) : '';
+
+            // Цена
+            $priceNode = $xpath->query('.//p[contains(@class,"styles_price")]/span', $section);
+            $price = $priceNode->length ? trim($priceNode->item(0)->textContent) : '';
+
+            // Локация
+            $regionNode = $xpath->query('.//p[contains(@class,"styles_region")]', $section);
+            $region = $regionNode->length ? trim($regionNode->item(0)->textContent) : '';
+
+
+            $ad = [
+                'kufar_id' => $kufarId,
+                'link'   => $link,
+                'title'  => $title,
+                'price'  => $price,
+                'region' => $region,
+            ];
+
+            // Сохраняем в базу
+            $this->db->insert_ad($ad);
+
+            $ads[] = (object)$ad;
+            $count++;
         }
 
-        $xpath = new DOMXPath( $dom );
+        return $ads;
+    }
 
-        // Пример: найти блоки объявлений. Нужна адаптация.
-        // Допустим объявления находятся в элементе с классом 'listing' (пример).
-        $nodes = $xpath->query( "//*[contains(@class, 'listing')]" );
+    /**
+     * Получаем HTML страницы
+     */
+    private function get_html($url) {
+        $ch = curl_init($url);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_USERAGENT, 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
+        curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
+        $html = curl_exec($ch);
+        curl_close($ch);
 
-        foreach ( $nodes as $node ) {
-            // external_id: возьмём из data-id или из url
-            $external_id = '';
-            if ( $node->hasAttribute( 'data-id' ) ) {
-                $external_id = $node->getAttribute( 'data-id' );
-            }
+        return $html;
+    }
 
-            // title
-            $titleNode = $xpath->query( ".//*[contains(@class,'title')]", $node );
-            $title = $titleNode->length ? trim( $titleNode->item(0)->textContent ) : '';
+    public function handle_ajax_request() {
+        $ads = $this->fetch_ads();
+        wp_send_json_success( $ads );
+    }
 
-            // url
-            $linkNode = $xpath->query( ".//a[contains(@href,'/by') or contains(@href,'kufar.by')]", $node );
-            $url = $linkNode->length ? trim( $linkNode->item(0)->getAttribute('href') ) : '';
-
-            // price
-            $priceNode = $xpath->query( ".//*[contains(@class,'price')]", $node );
-            $price = $priceNode->length ? trim( $priceNode->item(0)->textContent ) : '';
-
-            // city
-            $cityNode = $xpath->query( ".//*[contains(@class,'city')]", $node );
-            $city = $cityNode->length ? trim( $cityNode->item(0)->textContent ) : '';
-
-            if ( empty( $external_id ) ) {
-                // попробуем вытянуть id из url (пример)
-                if ( preg_match( '/\/([0-9A-Za-z_\-]+)\/?$/', $url, $m ) ) {
-                    $external_id = $m[1];
-                }
-            }
-
-            if ( empty( $external_id ) && empty( $title ) ) {
-                // невалидный блок
-                continue;
-            }
-
-            $items[] = array(
-                'external_id' => (string) $external_id,
-                'title'       => $title,
-                'price'       => $price,
-                'city'        => $city,
-                'category'    => $opts['category'] ?? '',
-                'url'         => $url,
-                'raw_data'    => array( 'html_snippet' => $dom->saveHTML( $node ) ),
-            );
+    function extract_kufar_id( string $url ) : ?string {
+        // Разбираем URL
+        $parts = parse_url( $url );
+        if ( ! isset( $parts['path'] ) ) {
+            return null;
         }
 
-        return $items;
+        // Получаем путь, например "/item/1036658577"
+        $path = trim( $parts['path'], '/' );
+        $segments = explode( '/', $path );
+
+        // Ищем сегмент, который является числовым ID
+        foreach ( $segments as $segment ) {
+            if ( preg_match( '/^\d+$/', $segment ) ) {
+                return $segment;
+            }
+        }
+
+        return null; // ID не найден
     }
 }

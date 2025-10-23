@@ -1,46 +1,47 @@
 <?php
-if ( ! defined( 'ABSPATH' ) ) exit;
+if ( ! defined( 'ABSPATH' ) ) {
+    exit; // Защита от прямого доступа
+}
 
 class KS_Cron {
-    private static $instance = null;
-    const HOOK = 'ks_cron_fetch_hook';
 
-    public static function get_instance() {
-        if ( null === self::$instance ) {
-            self::$instance = new self();
-            self::$instance->init();
-        }
-        return self::$instance;
+    // Название крон-хука
+    private $fetch_ads_hook = 'ks_fetch_ads_cron';
+
+    /**
+     * Конструктор: регистрируем action для hook
+     */
+    public function __construct() {
+        add_action( $this->fetch_ads_hook, [ $this, 'fetch_ads' ] );
     }
 
-    private function init() {
-        add_action( self::HOOK, array( $this, 'run_cron' ) );
-    }
-
-    public function schedule( $interval = 'hourly' ) {
-        // unschedule first
-        $this->unschedule();
-
-        if ( ! in_array( $interval, array( 'hourly', 'twicedaily', 'daily' ), true ) ) {
-            $interval = 'hourly';
-        }
-
-        if ( ! wp_next_scheduled( self::HOOK ) ) {
-            wp_schedule_event( time(), $interval, self::HOOK );
+    /**
+     * Регистрируем CRON задачи (например при активации плагина)
+     */
+    public function register_cron_jobs() {
+        if ( ! wp_next_scheduled( $this->fetch_ads_hook ) ) {
+            wp_schedule_event( time(), 'hourly', $this->fetch_ads_hook ); // запуск каждый час
         }
     }
 
-    public function unschedule() {
-        $timestamp = wp_next_scheduled( self::HOOK );
-        if ( $timestamp ) {
-            wp_unschedule_event( $timestamp, self::HOOK );
+    /**
+     * Очистка всех запланированных задач
+     */
+    public function clear_scheduled_hooks() {
+        $timestamp = wp_next_scheduled( $this->fetch_ads_hook );
+        while ( $timestamp ) {
+            wp_unschedule_event( $timestamp, $this->fetch_ads_hook );
+            $timestamp = wp_next_scheduled( $this->fetch_ads_hook );
         }
     }
 
-    public function run_cron() {
-        $scraper = KS_Scraper::get_instance();
-        $added = $scraper->fetch_and_store();
-        // можно логировать результат в опцию или лог
-        update_option( 'ks_last_cron_run', array( 'time' => current_time( 'mysql' ), 'added' => $added ) );
+    /**
+     * Метод, который будет выполняться по крону
+     */
+    public function fetch_ads() {
+        // Здесь будет логика вызова парсера
+        // Пример:
+        // $scraper = new KS_Scraper();
+        // $scraper->fetch_and_save_ads();
     }
 }

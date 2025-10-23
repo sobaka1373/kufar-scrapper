@@ -1,59 +1,136 @@
 <?php
-if ( ! defined( 'ABSPATH' ) ) exit;
+/**
+ * Main plugin class — Kufar Scraper
+ */
+
+if (!defined('ABSPATH')) {
+    exit;
+}
 
 class KS_Plugin {
-    private static $instance = null;
 
-    public static function get_instance() {
-        if ( null === self::$instance ) {
-            self::$instance = new self();
-            self::$instance->init();
-        }
-        return self::$instance;
+    /** @var KS_DB */
+    private $db;
+
+    /** @var KS_Settings */
+    private $settings;
+
+    /** @var KS_Scraper */
+    private $scraper;
+
+    /** @var KS_Cron */
+    private $cron;
+
+    /** @var KS_REST */
+    private $rest;
+
+    /** @var KS_Shortcode */
+    private $shortcode;
+
+    /**
+     * Запуск плагина
+     */
+    public function run() {
+        // Инициализация зависимостей
+        $this->load_dependencies();
+
+        // Регистрация административного меню
+        add_action('admin_menu', [$this, 'register_admin_menu']);
+
+        // Подключаем REST, шорткоды, крон и т.п.
+        add_action('init', [$this, 'init_components']);
+        $this->register_ajax();
     }
 
-    public function init() {
-        // init DB (ensures class loaded)
-        KS_DB::get_instance();
-
-        // settings page
-        KS_Settings::get_instance();
-
-        // register cron hooks & schedule
-        KS_Cron::get_instance();
-
-        // register REST endpoints
-        KS_REST::get_instance();
-
-        // shortcode
-        KS_Shortcode::get_instance();
-
-        // example: add admin menu for manual run
-        add_action( 'admin_menu', array( $this, 'register_admin_menu' ) );
+    /**
+     * Подключение зависимостей
+     */
+    private function load_dependencies() {
+        $this->db        = new KS_DB();
+        $this->settings  = new KS_Settings();
+        $this->scraper   = new KS_Scraper($this->db);
+        $this->cron      = new KS_Cron($this->scraper);
+        $this->rest      = new KS_REST($this->db);
+        $this->shortcode = new KS_Shortcode($this->db);
     }
 
+    /**
+     * Регистрация пунктов меню
+     */
     public function register_admin_menu() {
-        add_submenu_page(
-            'options-general.php',
-            __( 'Kufar Scraper', 'kufar-scraper' ),
-            __( 'Kufar Scraper', 'kufar-scraper' ),
+        add_menu_page(
+            __('Kufar Scraper', 'kufar-scraper'),
+            __('Kufar Scraper', 'kufar-scraper'),
             'manage_options',
             'kufar-scraper',
-            array( $this, 'render_admin_page' )
+            [$this, 'render_admin_page'],
+            'dashicons-search',
+            80
+        );
+
+        add_submenu_page(
+            'kufar-scraper',
+            __('Settings', 'kufar-scraper'),
+            __('Settings', 'kufar-scraper'),
+            'manage_options',
+            'ks_settings',
+            [$this->settings, 'render_settings_page']
+        );
+
+        add_submenu_page(
+            'kufar-scraper',
+            __('Scraper Sandbox', 'kufar-scraper'),
+            __('Scraper Sandbox', 'kufar-scraper'),
+            'manage_options',
+            'ks_sandbox',
+            [$this, 'render_sandbox_page']
         );
     }
 
+    /**
+     * Рендер основной страницы плагина
+     */
     public function render_admin_page() {
-        if ( ! current_user_can( 'manage_options' ) ) {
-            return;
-        }
+        echo '<div class="wrap"><h1>Kufar Scraper</h1><p>Добро пожаловать! Выберите действие в меню слева.</p></div>';
+    }
 
-        if ( isset( $_POST['ks_manual_fetch'] ) && check_admin_referer( 'ks_manual_fetch_action', 'ks_manual_fetch_nonce' ) ) {
-            $scraper = KS_Scraper::get_instance();
-            $count = $scraper->fetch_and_store();
-            echo '<div class="notice notice-success"><p>' . sprintf( __( 'Показано / сохранено %d объявлений', 'kufar-scraper' ), intval( $count ) ) . '</p></div>';
-        }
-
+    /**
+     * Рендер страницы песочницы (sandbox)
+     */
+    public function render_sandbox_page() {
+        $ads = $this->db->get_ads(10);
         include KS_PLUGIN_DIR . 'src/views/admin-page.php';
     }
+
+    /**
+     * Инициализация компонентов (REST, шорткоды, крон)
+     */
+    public function init_components() {
+        $this->shortcode->register();
+        $this->rest->register_routes();
+        $this->cron->register_cron_jobs();
+    }
+
+    private function register_ajax() {
+        // Для авторизованных пользователей
+        add_action('wp_ajax_ks_fetch_ads_ajax', [$this, 'handle_fetch_ads_ajax']);
+        add_action('wp_ajax_nopriv_ks_fetch_ads_ajax', [$this, 'handle_fetch_ads_ajax']);
+    }
+
+    public function handle_fetch_ads_ajax() {
+        if (!current_user_can('manage_options')) {
+            wp_send_json_error('Нет доступа');
+        }
+
+        $options = get_option('ks_scraper_settings', []);
+        $base_url = $options['base_url'] ?? '';
+        $region = $options['region'] ?? '';
+        $category = $options['category'] ?? '';
+        $filters  = $options['filters'] ?? '';
+
+        $fetched = $this->scraper->fetch_ads(10, $base_url, $region, $category, $filters);
+
+        wp_send_json_success(['count' => count($fetched)]);
+    }
+
 }

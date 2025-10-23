@@ -1,97 +1,75 @@
 <?php
-if ( ! defined( 'ABSPATH' ) ) exit;
+/**
+ * Database handler for Kufar Scraper
+ */
+
+if (!defined('ABSPATH')) {
+    exit;
+}
 
 class KS_DB {
-    private static $instance = null;
-    private $table;
 
-    public static function get_instance() {
-        if ( null === self::$instance ) {
-            self::$instance = new self();
-        }
-        return self::$instance;
-    }
+    private $table_name;
 
-    private function __construct() {
+    public function __construct() {
         global $wpdb;
-        $this->table = $wpdb->prefix . 'ks_listings';
-    }
-
-    public function get_table_name() {
-        return $this->table;
+        $this->table_name = $wpdb->prefix . 'kufar_ads';
     }
 
     public function create_table() {
         global $wpdb;
         $charset_collate = $wpdb->get_charset_collate();
 
-        $sql = "CREATE TABLE {$this->table} (
-            id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
-            external_id varchar(100) NOT NULL,
-            title text NOT NULL,
-            price varchar(100) DEFAULT NULL,
-            city varchar(200) DEFAULT NULL,
-            category varchar(200) DEFAULT NULL,
-            url text NOT NULL,
-            raw_data longtext DEFAULT NULL,
-            inserted_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            PRIMARY KEY  (id),
-            UNIQUE KEY external_id_unique (external_id(100))
-        ) $charset_collate;";
+        $sql = "CREATE TABLE {$this->table_name} (
+        id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+        kufar_id VARCHAR(50) NOT NULL,
+        title TEXT NOT NULL,
+        price VARCHAR(50) DEFAULT NULL,
+        link TEXT NOT NULL,
+        region VARCHAR(100) DEFAULT NULL,
+        date VARCHAR(50) DEFAULT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (id),
+        UNIQUE KEY kufar_id (kufar_id)
+    ) $charset_collate;";
 
         require_once ABSPATH . 'wp-admin/includes/upgrade.php';
-        dbDelta( $sql );
+        dbDelta($sql);
     }
 
-    public function insert_listing( $data ) {
+
+    public function insert_ad($ad) {
         global $wpdb;
-        $table = $this->table;
 
-        // Expect $data to contain 'external_id', 'title', 'price', 'city', 'category', 'url', 'raw_data'
-        $exists = $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$table} WHERE external_id = %s", $data['external_id'] ) );
-        if ( $exists ) {
-            return false;
-        }
+        if (empty($ad['link'])) return false;
 
-        $inserted = $wpdb->insert( $table, array(
-            'external_id' => $data['external_id'],
-            'title'       => $data['title'],
-            'price'       => $data['price'],
-            'city'        => $data['city'],
-            'category'    => $data['category'],
-            'url'         => $data['url'],
-            'raw_data'    => maybe_serialize( $data['raw_data'] ),
-            'inserted_at' => current_time( 'mysql' ),
-        ) , array( '%s','%s','%s','%s','%s','%s','%s' ) );
+        $wpdb->insert(
+            $this->table_name,
+            [
+                'kufar_id' => $ad['kufar_id'],
+                'link'   => $ad['link'],
+                'title'  => $ad['title'] ?? '',
+                'price'  => $ad['price'] ?? '',
+                'region' => $ad['region'] ?? '',
+                'date'   => $ad['date'] ?? '',
+            ],
+            [
+                '%s','%s','%s','%s','%s'
+            ]
+        );
 
-        return $inserted ? $wpdb->insert_id : false;
+        return $wpdb->insert_id;
     }
 
-    public function query_listings( $args = array() ) {
+    public function get_ads($limit = 10) {
         global $wpdb;
-        $table = $this->table;
+        $sql = $wpdb->prepare("SELECT * FROM {$this->table_name} ORDER BY id DESC LIMIT %d", $limit);
+        return $wpdb->get_results($sql);
+    }
 
-        $where = array();
-        $params = array();
-
-        if ( ! empty( $args['category'] ) ) {
-            $where[] = "category = %s";
-            $params[] = $args['category'];
-        }
-        if ( ! empty( $args['city'] ) ) {
-            $where[] = "city = %s";
-            $params[] = $args['city'];
-        }
-
-        $where_sql = '';
-        if ( ! empty( $where ) ) {
-            $where_sql = 'WHERE ' . implode( ' AND ', $where );
-        }
-
-        $limit = ! empty( $args['limit'] ) ? intval( $args['limit'] ) : 20;
-        $offset = ! empty( $args['offset'] ) ? intval( $args['offset'] ) : 0;
-
-        $sql = $wpdb->prepare( "SELECT * FROM {$table} {$where_sql} ORDER BY inserted_at DESC LIMIT %d OFFSET %d", array_merge( $params, array( $limit, $offset ) ) );
-        return $wpdb->get_results( $sql, ARRAY_A );
+    public function ad_exists($link) {
+        global $wpdb;
+        $row = $wpdb->get_var($wpdb->prepare("SELECT id FROM {$this->table_name} WHERE link = %s", $link));
+        return !empty($row);
     }
 }

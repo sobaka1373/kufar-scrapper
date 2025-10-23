@@ -1,57 +1,53 @@
 <?php
-if ( ! defined( 'ABSPATH' ) ) exit;
+if (!defined('ABSPATH')) exit;
 
 class KS_Shortcode {
-    private static $instance = null;
 
-    public static function get_instance() {
-        if ( null === self::$instance ) {
-            self::$instance = new self();
-            add_action( 'init', array( self::$instance, 'register' ) );
-        }
-        return self::$instance;
-    }
+    private $db;
 
-    public function register() {
-        add_shortcode( 'kufar_listings', array( $this, 'render_shortcode' ) );
+    public function __construct($db) {
+        $this->db = $db;
     }
 
     /**
-     * Attributes:
-     * per_page, category, city
+     * Регистрация шорткодов
      */
-    public function render_shortcode( $atts ) {
-        $a = shortcode_atts( array(
-            'per_page' => 10,
-            'category' => '',
-            'city' => '',
-        ), $atts, 'kufar_listings' );
+    public function register() {
+        add_shortcode('ks_ads', [$this, 'render_shortcode']);
+    }
 
-        $db = KS_DB::get_instance();
-        $items = $db->query_listings( array(
-            'category' => $a['category'],
-            'city'     => $a['city'],
-            'limit'    => intval( $a['per_page'] ),
-            'offset'   => 0,
-        ) );
+    /**
+     * Callback шорткода [ks_ads limit="10"]
+     *
+     * @param array $atts
+     * @return string
+     */
+    public function render_shortcode($atts) {
+        $atts = shortcode_atts([
+            'limit' => 10,
+        ], $atts, 'ks_ads');
 
-        if ( empty( $items ) ) {
-            return '<p>' . esc_html__( 'Нет объявлений', 'kufar-scraper' ) . '</p>';
+        $limit = intval($atts['limit']);
+
+        $ads = $this->db->get_ads($limit);
+
+        if (empty($ads)) {
+            return '<p>Объявления не найдены.</p>';
         }
 
-        ob_start();
-        echo '<ul class="ks-listings">';
-        foreach ( $items as $it ) {
-            $title = esc_html( $it['title'] );
-            $url = esc_url( $it['url'] );
-            $price = esc_html( $it['price'] );
-            $city = esc_html( $it['city'] );
-
-            printf( '<li class="ks-listing"><a href="%s" target="_blank" rel="noopener noreferrer">%s</a> — %s <span class="ks-city">(%s)</span></li>',
-                $url, $title, $price, $city
-            );
+        $output = '<div class="ks-ads">';
+        $output .= '<ul>';
+        foreach ($ads as $ad) {
+            $output .= '<li>';
+            $output .= '<a href="' . esc_url($ad->link) . '" target="_blank">' . esc_html($ad->title) . '</a>';
+            if (!empty($ad->price)) {
+                $output .= ' — ' . esc_html($ad->price);
+            }
+            $output .= '</li>';
         }
-        echo '</ul>';
-        return ob_get_clean();
+        $output .= '</ul>';
+        $output .= '</div>';
+
+        return $output;
     }
 }

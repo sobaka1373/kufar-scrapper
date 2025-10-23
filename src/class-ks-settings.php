@@ -1,97 +1,107 @@
 <?php
-if ( ! defined( 'ABSPATH' ) ) exit;
+if (!defined('ABSPATH')) exit;
 
 class KS_Settings {
-    private static $instance = null;
-    private $option_name = 'ks_options';
 
-    public static function get_instance() {
-        if ( null === self::$instance ) {
-            self::$instance = new self();
-            self::$instance->hooks();
-        }
-        return self::$instance;
-    }
+    private $option_name = 'ks_scraper_settings';
 
-    private function hooks() {
-        add_action( 'admin_init', array( $this, 'register_settings' ) );
-        add_action( 'admin_menu', array( $this, 'add_settings_page' ) );
+    public function __construct() {
+        // Регистрируем сохранение настроек
+        add_action('admin_init', [$this, 'register_settings']);
     }
 
     public function register_settings() {
-        register_setting( $this->option_name, $this->option_name, array( $this, 'sanitize' ) );
-
-        add_settings_section( 'ks_main', __( 'Основные настройки', 'kufar-scraper' ), '__return_false', 'ks_settings' );
-
-        add_settings_field( 'base_url', __( 'Base URL', 'kufar-scraper' ), array( $this, 'field_base_url' ), 'ks_settings', 'ks_main' );
-        add_settings_field( 'category', __( 'Category (path or id)', 'kufar-scraper' ), array( $this, 'field_category' ), 'ks_settings', 'ks_main' );
-        add_settings_field( 'filters', __( 'Filters (query string)', 'kufar-scraper' ), array( $this, 'field_filters' ), 'ks_settings', 'ks_main' );
-        add_settings_field( 'cron_enabled', __( 'Enable Cron', 'kufar-scraper' ), array( $this, 'field_cron_enabled' ), 'ks_settings', 'ks_main' );
-        add_settings_field( 'cron_interval', __( 'Cron Interval', 'kufar-scraper' ), array( $this, 'field_cron_interval' ), 'ks_settings', 'ks_main' );
+        register_setting($this->option_name, $this->option_name, [
+            'type' => 'array',
+            'sanitize_callback' => [$this, 'sanitize_options'],
+            'default' => $this->default_options()
+        ]);
     }
 
-    public function add_settings_page() {
-        add_options_page( __( 'Kufar Scraper', 'kufar-scraper' ), __( 'Kufar Scraper', 'kufar-scraper' ), 'manage_options', 'ks_settings', array( $this, 'render_settings_page' ) );
+    /**
+     * Значения по умолчанию
+     */
+    private function default_options() {
+        return [
+            'base_url' => 'https://kufar.by',
+            'region'   => '',
+            'category' => '',
+            'filters'  => '',
+            'cron_enabled' => false,
+            'cron_interval' => 'hourly',
+        ];
     }
 
-    public function render_settings_page() {
-        ?>
-        <div class="wrap">
-            <h1><?php esc_html_e( 'Kufar Scraper Settings', 'kufar-scraper' ); ?></h1>
-            <form method="post" action="options.php">
-                <?php
-                settings_fields( $this->option_name );
-                do_settings_sections( 'ks_settings' );
-                submit_button();
-                ?>
-            </form>
-        </div>
-        <?php
-    }
+    /**
+     * Простая санитизация опций перед сохранением
+     */
+    public function sanitize_options($input) {
+        $defaults = $this->default_options();
+        $output = [];
 
-    public function sanitize( $input ) {
-        $output = array();
-        $output['base_url'] = isset( $input['base_url'] ) ? esc_url_raw( $input['base_url'] ) : '';
-        $output['category'] = isset( $input['category'] ) ? sanitize_text_field( $input['category'] ) : '';
-        $output['filters']  = isset( $input['filters'] ) ? sanitize_text_field( $input['filters'] ) : '';
-        $output['cron_enabled'] = ! empty( $input['cron_enabled'] ) ? 1 : 0;
-        $output['cron_interval'] = isset( $input['cron_interval'] ) ? sanitize_text_field( $input['cron_interval'] ) : 'hourly';
+        $output['base_url'] = isset($input['base_url']) ? esc_url_raw($input['base_url']) : $defaults['base_url'];
+        $output['region']   = isset($input['region']) ? sanitize_text_field($input['region']) : $defaults['region'];
+        $output['category'] = isset($input['category']) ? sanitize_text_field($input['category']) : $defaults['category'];
+        $output['filters']  = isset($input['filters']) ? sanitize_text_field($input['filters']) : $defaults['filters'];
 
-        // schedule/unschedule as needed
-        if ( $output['cron_enabled'] ) {
-            KS_Cron::get_instance()->schedule( $output['cron_interval'] );
-        } else {
-            KS_Cron::get_instance()->unschedule();
-        }
+        $output['cron_enabled'] = ! empty($input['cron_enabled']) ? true : false;
+        $output['cron_interval'] = isset($input['cron_interval']) ? sanitize_text_field($input['cron_interval']) : $defaults['cron_interval'];
 
         return $output;
     }
 
-    // fields
-    public function field_base_url() {
-        $opts = get_option( $this->option_name );
-        printf( '<input type="text" name="%s[base_url]" value="%s" class="regular-text" />', $this->option_name, esc_attr( $opts['base_url'] ?? '' ) );
-    }
-    public function field_category() {
-        $opts = get_option( $this->option_name );
-        printf( '<input type="text" name="%s[category]" value="%s" class="regular-text" />', $this->option_name, esc_attr( $opts['category'] ?? '' ) );
-    }
-    public function field_filters() {
-        $opts = get_option( $this->option_name );
-        printf( '<input type="text" name="%s[filters]" value="%s" class="regular-text" /><p class="description">Пример: ?price_from=100&city=minsk</p>', $this->option_name, esc_attr( $opts['filters'] ?? '' ) );
-    }
-    public function field_cron_enabled() {
-        $opts = get_option( $this->option_name );
-        printf( '<input type="checkbox" name="%s[cron_enabled]" value="1" %s />', $this->option_name, ! empty( $opts['cron_enabled'] ) ? 'checked' : '' );
-    }
-    public function field_cron_interval() {
-        $opts = get_option( $this->option_name );
-        $interval = $opts['cron_interval'] ?? 'hourly';
-        $options = array( 'hourly' => 'Hourly', 'twicedaily' => 'Twice Daily', 'daily' => 'Daily' );
-        echo '<select name="' . $this->option_name . '[cron_interval]">';
-        foreach ( $options as $k => $v ) {
-            printf( '<option value="%s" %s>%s</option>', esc_attr( $k ), selected( $interval, $k, false ), esc_html( $v ) );
-        }
-        echo '</select>';
+    /**
+     * Рендер страницы настроек
+     */
+    public function render_settings_page() {
+        $options = get_option($this->option_name, []);
+        // Гарантируем все ключи через wp_parse_args
+        $options = wp_parse_args($options, $this->default_options());
+        ?>
+        <div class="wrap">
+            <h1>Kufar Scraper Settings</h1>
+            <form method="post" action="options.php">
+                <?php settings_fields($this->option_name); ?>
+                <table class="form-table">
+                    <tr>
+                        <th scope="row"><label for="base_url">Base URL</label></th>
+                        <td><input type="text" id="base_url" name="<?php echo esc_attr($this->option_name); ?>[base_url]" value="<?php echo esc_attr($options['base_url']); ?>" class="regular-text" /></td>
+                    </tr>
+                    <tr>
+                        <th scope="row"><label for="region">Region</label></th>
+                        <td><input type="text" id="region" name="<?php echo esc_attr($this->option_name); ?>[region]" value="<?php echo esc_attr($options['region']); ?>" class="regular-text" /></td>
+                    </tr>
+                    <tr>
+                        <th scope="row"><label for="category">Category (path or ID)</label></th>
+                        <td><input type="text" id="category" name="<?php echo esc_attr($this->option_name); ?>[category]" value="<?php echo esc_attr($options['category']); ?>" class="regular-text" /></td>
+                    </tr>
+                    <tr>
+                        <th scope="row"><label for="filters">Filters (query string)</label></th>
+                        <td><input type="text" id="filters" name="<?php echo esc_attr($this->option_name); ?>[filters]" value="<?php echo esc_attr($options['filters']); ?>" class="regular-text" /></td>
+                    </tr>
+                    <tr>
+                        <th scope="row">Enable Cron</th>
+                        <td>
+                            <label>
+                                <input type="checkbox" name="<?php echo esc_attr($this->option_name); ?>[cron_enabled]" value="1" <?php checked( $options['cron_enabled'], true ); ?>>
+                                Enable automatic scraping
+                            </label>
+                        </td>
+                    </tr>
+                    <tr>
+                        <th scope="row">Cron Interval</th>
+                        <td>
+                            <select name="<?php echo esc_attr($this->option_name); ?>[cron_interval]">
+                                <option value="hourly" <?php selected( $options['cron_interval'], 'hourly' ); ?>>Hourly</option>
+                                <option value="twicedaily" <?php selected( $options['cron_interval'], 'twicedaily' ); ?>>Twice Daily</option>
+                                <option value="daily" <?php selected( $options['cron_interval'], 'daily' ); ?>>Daily</option>
+                            </select>
+                        </td>
+                    </tr>
+                </table>
+                <?php submit_button('Сохранить настройки'); ?>
+            </form>
+        </div>
+        <?php
     }
 }

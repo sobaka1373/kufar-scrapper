@@ -3,12 +3,14 @@ if ( ! defined( 'ABSPATH' ) ) exit;
 
 class KS_Activator {
     public static function activate() {
-        // create DB table
-        KS_DB::get_instance()->create_table();
+        // Создаем объект БД и таблицу
+        $db = new KS_DB();
+        $db->create_table();
 
-        // default options
+        // Дефолтные опции
         $defaults = array(
             'base_url' => 'https://www.kufar.by/',
+            'region' => '',
             'category' => '',
             'filters'  => '',
             'cron_enabled' => false,
@@ -19,13 +21,14 @@ class KS_Activator {
         // schedule cron if enabled
         $opts = get_option( 'ks_options', $defaults );
         if ( ! empty( $opts['cron_enabled'] ) ) {
-            KS_Cron::get_instance()->schedule();
+            $cron = new KS_Cron();
+            $cron->register_cron_jobs();
         }
     }
 
     public static function deactivate() {
-        // clear scheduled event
-        KS_Cron::get_instance()->unschedule();
-        // do not delete data by default
+        $cron = new KS_Cron();
+        $cron->clear_scheduled_hooks();
     }
+
 }
